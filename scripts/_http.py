@@ -6,12 +6,33 @@
   system default (e.g. on EC2 where system certs verify fine).
 - a cookie-jar-backed opener + load/save for the authenticated flows.
 """
+import json
 import os
 import ssl
 import http.cookiejar
 import urllib.request
 
 UA = "hahishook-skill/0.1"
+
+
+def http_error_message(e):
+    """Readable message from an HTTPError, tolerant of a non-JSON body.
+
+    WooCommerce's Store API returns JSON errors (`{"message": ...}`), but a
+    Cloudflare challenge, a WAF, or an nginx error page returns HTML/text —
+    `json.loads` on those raises and hides the real failure. Fall back to the
+    status code, content-type, and a short snippet of the raw body.
+    """
+    try:
+        raw = e.read() or b""
+    except Exception:
+        raw = b""
+    try:
+        return json.loads(raw).get("message", e.reason)
+    except (ValueError, AttributeError):
+        ct = e.headers.get("content-type", "?") if getattr(e, "headers", None) else "?"
+        snippet = raw[:200].decode("utf-8", "replace").strip().replace("\n", " ")
+        return f"HTTP {e.code} [{ct}]: {snippet or e.reason}"
 
 # All per-user state (cookies.txt, list.json, usuals.json) lives OUTSIDE the
 # skill directory so the skill itself stays pure code — reusable, updateable

@@ -13,7 +13,7 @@ import json
 import urllib.request
 import urllib.error
 
-from _http import make_opener, load_jar, data_path, UA
+from _http import make_opener, load_jar, data_path, UA, http_error_message
 
 BASE = "https://hahishook.com/wp-json/wc/store/v1"
 CART = f"{BASE}/cart"
@@ -72,7 +72,7 @@ def main():
             cart, nonce = add_item(opener, nonce, pid, qty)
             print(f"added  {pid} x{qty}")
         except urllib.error.HTTPError as e:
-            msg = json.loads(e.read() or b"{}").get("message", e.reason)
+            msg = http_error_message(e)
             print(f"FAILED {pid} x{qty}: {msg}")
 
     if cart:
