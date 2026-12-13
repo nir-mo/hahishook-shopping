@@ -1,13 +1,17 @@
 ---
 name: hahishook-shopping
-description: Build a weekly grocery cart on hahishook.com (Israeli nonprofit grocery store, WooCommerce). Use when the user wants to search products, add items to a shopping list, or assemble a cart to check out. Product names are in Hebrew.
+description: Store adapter for hahishook.com (Israeli nonprofit grocery store, WooCommerce). Use to search products, add/remove items in the account cart, read the cart, and check out. Product names are in Hebrew.
 ---
 
 # Hahishook shopping
 
-hahishook.com (החישוק) is a nonprofit grocery store on WooCommerce. This skill
-searches products, logs in with the user's account, and builds a cart they pay
-for in their own browser. **Never automate payment.**
+hahishook.com (החישוק) is a nonprofit grocery store on WooCommerce. This skill is
+the **store adapter**: search products, log in, and build a cart the user pays for
+in their own browser. **Never automate payment.**
+
+Managing a shopping list over time (spreadsheets, scheduled sync, notifications)
+is a **separate layer** that calls this skill — keep that out of here so the
+adapter stays small and reusable.
 
 ## The scripts are the interface
 
@@ -49,8 +53,7 @@ the total and the `/cart/` link, or `cart is empty`. Requires `cookies.txt`.
 ```
 python3 scripts/remove_item.py <id> [<id> ...]
 ```
-Removes the matching line(s) from the built cart by product id. (To drop
-something from the weekly list *before* checkout, edit `list.json` — see below.)
+Removes the matching line(s) from the built cart by product id.
 
 ## Handoff
 
@@ -60,50 +63,40 @@ they pay. The "link" is just `/cart/`.
 
 ## State lives in ~/.hahishook/ — never in the skill directory
 
-All per-user state goes in `~/.hahishook/` (override with the `HAHISHOOK_HOME`
-env var). The scripts already put `cookies.txt` there; keep `list.json` and
-`usuals.json` there too. The skill directory is pure code — every user who
-installs it gets their own session and list automatically.
-
-## Day-to-day list (conversational)
-
-The agent keeps two JSON files in `~/.hahishook/` and edits them directly —
-they are state, not scripts (don't wrap them in CRUD scripts):
-
-- `~/.hahishook/list.json` — the current cart-to-be:
-  `[{"id": 178225, "qty": 2, "name": "אורז בסמטי"}]`
-- `~/.hahishook/usuals.json` — remembered picks so a name resolves without
-  re-asking: `{"coffee": 259946, "rice": 178225}`
-
-Handle messages like "add coffee", "remove milk", "checkout":
-
-- **add X** — if `X` is in `usuals.json`, append its id to `list.json` (bump the
-  qty if it's already there). If not, run `search.py X`, choose the best match,
-  append it, and record `X → id` in `usuals.json` so next time is one-shot.
-- **remove X** — drop the matching entry from `list.json`.
-- **checkout** (or end of week) — run `login.py` if needed, then `add_to_cart.py`
-  with every `list.json` item, send the user the `/cart/` link, and clear
-  `list.json`.
-
-`remove_item.py` is for pulling something out of the *already-built* cart (after
-checkout); a day-to-day "remove" just edits `list.json`.
+Per-user state goes in `~/.hahishook/` (override with the `HAHISHOOK_HOME` env
+var): `cookies.txt` (the store session). The skill directory stays pure code, so
+every user who installs it gets their own session.
 
 ## Extending
 
-Need an operation the scripts don't cover yet (e.g. pull the bulk price feed)? Add a script under `scripts/` — see `_http.py` for
-the shared TLS + cookie helpers and the existing scripts for the request
-pattern. The endpoint knowledge lives in the code, not in this file.
+Need an operation the scripts don't cover yet (e.g. pull the bulk price feed)?
+Add a script under `scripts/` — see `_http.py` for the shared TLS + cookie
+helpers and the existing scripts for the request pattern. The endpoint knowledge
+lives in the code, not in this file.
 
 ## Running inside an ephemeral container (bots)
 
 When this skill runs inside a per-session agent container (e.g. a NanoClaw
 WhatsApp bot), `$HOME` is wiped between sessions — point `HAHISHOOK_HOME` at a
-**persisted mount** so the login session and lists survive:
+**persisted mount**:
 
 - NanoClaw: run every script with `HAHISHOOK_HOME=/workspace/agent/.hahishook`
   (the group folder persists); the scripts live at
   `/app/skills/hahishook-shopping/scripts/`.
 
-The saved session lasts ~14 days. When it expires, ask the operator for the
-credentials in chat, export them as `HAHISHOOK_USER` / `HAHISHOOK_PASS` for a
-single `login.py` run, and never write them to disk.
+**Credential-gateway deployments (NanoClaw + OneCLI):** all container HTTP
+transits a MITM credential proxy. Read requests (`search.py`, `read_cart.py`)
+pass through with the local cookie jar. **Write requests (POST) — `add_to_cart.py`,
+`remove_item.py`, and `login.py` itself — are refused by the gateway (403,
+"No credentials configured for hahishook.com") unless the OneCLI vault holds a
+`hahishook.com` credential granted to this agent.** The operator maintains that
+vault entry (the gateway injects the session cookie in flight); the local
+cookie jar is then only needed for reads, if at all.
+
+So, inside a container:
+- **Never run `login.py`** — its POST is blocked the same way, and credentials
+  shouldn't enter the container anyway. Login/refresh is an operator task on
+  the host (unproxied), feeding the vault.
+- If a cart write returns 403 naming OneCLI: report to the operator that the
+  `hahishook.com` vault credential is missing or expired (~14-day session) —
+  don't retry, don't ask the user for credentials in chat.
